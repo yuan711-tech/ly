@@ -27,6 +27,7 @@
 #include "stm32f10x_it.h"
 #include "bsp_systick.h"      /* SysTick_IncTick() */
 #include "bsp_key.h"          /* K1/K2 外部中断处理 */
+#include "bsp_usart.h"        /* 串口回显：USART1_SendByte() */
 
 extern void TimingDelay_Decrement(void);
 
@@ -165,6 +166,21 @@ void EXTI0_IRQHandler(void)
 void EXTI15_10_IRQHandler(void)
 {
     KEY_K2_EXTI_Handler();
+}
+
+/**
+  * @brief  USART1 接收中断：收到一个字符就原样回显一个字符
+  * @note   调试助手下方输入字符 -> 手动发送 -> MCU 收到后从这里发回 -> 上方窗口显示
+  */
+void USART1_IRQHandler(void)
+{
+    uint8_t ch;
+
+    if (USART_GetITStatus(USART1, USART_IT_RXNE) != RESET)
+    {
+        ch = (uint8_t)USART_ReceiveData(USART1);  /* 读数据寄存器同时清 RXNE 标志 */
+        USART1_SendByte(ch);                       /* 原样回显 */
+    }
 }
 
 /**

@@ -3,6 +3,7 @@
 #include "bsp_rgb_led.h"
 #include "bsp_beep.h"
 #include "bsp_key.h"
+#include "bsp_usart.h"
 
 /**
   * @brief  七彩流水灯 + 按键控制（野火指南者 / STM32F103 / 标准库）
@@ -108,6 +109,12 @@ int main(void)
     RGBLED_Init();       /* PB0/PB1/PB5 推挽输出，默认全灭 */
     BEEP_Init();         /* PA8 推挽输出，默认关闭 */
     KEY_EXTI_Init();     /* PA0/PC13 外部中断初始化（替代原 KEY_GPIO_Init） */
+    USART1_Init(115200); /* 串口初始化：115200-8-N-1，开启接收中断做回显 */
+
+    /* 上电提示：与串口回显实验一致 */
+    USART1_SendString("\r\n=== USART1 RXNE interrupt echo ===\r\n");
+    USART1_SendString("Baud 115200 8-N-1. Type a char, MCU echoes it back.\r\n");
+    USART1_SendString("KEY1 toggles LED, KEY2 toggles BEEP.\r\n");
 
     LED_Refresh();       /* 上电默认：led_on=1 -> 流水灯开始闪烁 */
 
@@ -118,7 +125,7 @@ int main(void)
         {
             g_curColor = COLOR_TABLE[i];
             LED_Refresh();
-            Delay_WithKeyEvent(COLOR_HOLD_MS);
+            Delay_WithKeyEvent(COLOR_HOLD_MS);   /* 串口不再自动发字母，只由回显中断收发 */
         }
 
         /* 反向：白 -> 红（折返时不重复两端点） */
