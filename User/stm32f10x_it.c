@@ -26,6 +26,7 @@
 /* Includes ------------------------------------------------------------------*/
 #include "stm32f10x_it.h"
 #include "bsp_systick.h"      /* SysTick_IncTick() */
+#include "bsp_key.h"          /* K1/K2 外部中断处理 */
 
 extern void TimingDelay_Decrement(void);
 
@@ -151,13 +152,20 @@ void SysTick_Handler(void)
 /******************************************************************************/
 
 /**
-  * @brief  This function handles PPP interrupt request.
-  * @param  None
-  * @retval None
+  * @brief  EXTI0 中断：K1(PA0) 按下，翻转 LED 显示使能
   */
-/*void PPP_IRQHandler(void)
+void EXTI0_IRQHandler(void)
 {
-}*/
+    KEY_K1_EXTI_Handler();
+}
+
+/**
+  * @brief  EXTI15_10 中断：本工程只用到 K2(PC13)=EXTI13，翻转蜂鸣器
+  */
+void EXTI15_10_IRQHandler(void)
+{
+    KEY_K2_EXTI_Handler();
+}
 
 /**
   * @}
