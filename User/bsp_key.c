@@ -1,33 +1,26 @@
 #include "bsp_key.h"
 #include "bsp_beep.h"        /* 使用工程已有的 BEEP_On() / BEEP_Off() */
-#include "bsp_systick.h"     /* SysTick_GetTick()，用于消抖计时 */
 
-/* 初始状态：LED 显示使能（保持流水灯上电即闪烁的原有效果）、蜂鸣器停止 */
+/* 初始状态：LED 显示使能、蜂鸣器停止 */
 KEY_State_t g_keyState = {KEY_LED_DEFAULT_ON, KEY_BEEP_DEFAULT_OFF};
 
-/* 外部中断事件标志：中断里置 1，主循环读取并处理 */
+/* 按键事件标志：SysTick 扫描里置 1，处理任务读取后清 0 */
 volatile uint8_t g_k1Event = 0;
 volatile uint8_t g_k2Event = 0;
 
-/* 消抖用：记录上一次确认的边沿时间(ms) */
-static volatile uint32_t s_k1LastTick = 0;
-static volatile uint32_t s_k2LastTick = 0;
+/* 消抖用静态变量：上一次原始电平、稳定计数、稳定后的电平 */
+static uint8_t s_k1Raw = 0, s_k1Cnt = 0, s_k1Stable = 0;
+static uint8_t s_k2Raw = 0, s_k2Cnt = 0, s_k2Stable = 0;
 
 /* ---------------------------------------------------------------------------
- * 按键 GPIO + EXTI + NVIC 初始化
- *   K1(PA0) -> EXTI0 上升沿；K2(PC13) -> EXTI13 上升沿
- *   中断优先级：抢占 1、子优先级 1（SysTick 为系统异常，优先级更高，不受影响）
+ * 按键 GPIO 初始化：PA0 / PC13 浮空输入，不再配置 EXTI 和 NVIC
  * ------------------------------------------------------------------------- */
-void KEY_EXTI_Init(void)
+void KEY_Init(void)
 {
     GPIO_InitTypeDef GPIO_InitStructure;
-    EXTI_InitTypeDef EXTI_InitStructure;
-    NVIC_InitTypeDef NVIC_InitStructure;
 
-    /* 1) 打开 GPIO 时钟，注意 AFIO 时钟必须开，否则 EXTI 线映射无效 */
-    RCC_APB2PeriphClockCmd(KEY_K1_CLK | KEY_K2_CLK | RCC_APB2Periph_AFIO, ENABLE);
+    RCC_APB2PeriphClockCmd(KEY_K1_CLK | KEY_K2_CLK, ENABLE);
 
-    /* 2) GPIO 配置为浮空输入（外部已有 4.7K 下拉） */
     GPIO_InitStructure.GPIO_Mode  = KEY_GPIO_MODE;
     GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
 
@@ -36,81 +29,61 @@ void KEY_EXTI_Init(void)
 
     GPIO_InitStructure.GPIO_Pin = KEY_K2_PIN;
     GPIO_Init(KEY_K2_PORT, &GPIO_InitStructure);
-
-    /* 3) 把 PA0 / PC13 映射到对应的 EXTI 线 */
-    GPIO_EXTILineConfig(KEY_K1_PORT_SOURCE, KEY_K1_PIN_SOURCE);
-    GPIO_EXTILineConfig(KEY_K2_PORT_SOURCE, KEY_K2_PIN_SOURCE);
-
-    /* 4) EXTI 线配置：中断模式、上升沿触发（按下为高电平） */
-    EXTI_InitStructure.EXTI_Mode    = EXTI_Mode_Interrupt;
-    EXTI_InitStructure.EXTI_Trigger = EXTI_Trigger_Rising;
-    EXTI_InitStructure.EXTI_LineCmd = ENABLE;
-
-    EXTI_InitStructure.EXTI_Line = KEY_K1_EXTI_LINE;
-    EXTI_Init(&EXTI_InitStructure);
-
-    EXTI_InitStructure.EXTI_Line = KEY_K2_EXTI_LINE;
-    EXTI_Init(&EXTI_InitStructure);
-
-    /* 5) NVIC 使能对应中断通道 */
-    NVIC_InitStructure.NVIC_IRQChannelPreemptionPriority = 1;
-    NVIC_InitStructure.NVIC_IRQChannelSubPriority        = 1;
-    NVIC_InitStructure.NVIC_IRQChannelCmd                = ENABLE;
-
-    NVIC_InitStructure.NVIC_IRQChannel = KEY_K1_IRQn;
-    NVIC_Init(&NVIC_InitStructure);
-
-    NVIC_InitStructure.NVIC_IRQChannel = KEY_K2_IRQn;
-    NVIC_Init(&NVIC_InitStructure);
 }
 
 /* ---------------------------------------------------------------------------
- * 通用中断处理：确认按键确实按下 + 时间消抖，避免抖动重复触发
- * @param line      EXTI 线
- * @param port/pin  对应 GPIO
- * @param lastTick  上次确认时间戳(需保存到静态变量)
- * @retval 1=有效按下沿；0=抖动或重复
+ * 单个按键消抖扫描：电平连续 N 次一致才认为稳定，检测"稳定后的下降/上升"产生事件
+ * @param port/pin        GPIO 端口与引脚
+ * @param pressedLevel    按下时的电平
+ * @param raw/cnt/stable  该按键的状态变量（静态保存）
+ * @retval 1 = 本次扫描确认了一次有效按下；0 = 无
  * ------------------------------------------------------------------------- */
-static uint8_t KEY_EXTI_Confirm(uint32_t line, GPIO_TypeDef *port, uint16_t pin,
-                                volatile uint32_t *lastTick)
+static uint8_t KEY_ScanOne(GPIO_TypeDef *port, uint16_t pin, uint8_t pressedLevel,
+                           uint8_t *raw, uint8_t *cnt, uint8_t *stable)
 {
-    uint32_t now = SysTick_GetTick();
+    uint8_t level = (GPIO_ReadInputDataBit(port, pin) != Bit_RESET) ? 1 : 0;
+    uint8_t event = 0;
 
-    /* 先清中断标志，避免重复进入 */
-    if (EXTI_GetITStatus(line) != RESET)
+    if (level == *raw)
     {
-        EXTI_ClearITPendingBit(line);
+        if (*cnt < KEY_DEBOUNCE_SCAN)
+        {
+            (*cnt)++;
+        }
+    }
+    else
+    {
+        *raw = level;
+        *cnt = 0;
     }
 
-    /* 时间消抖：两次有效边沿至少间隔 KEY_DEBOUNCE_MS */
-    if ((uint32_t)(now - *lastTick) < KEY_DEBOUNCE_MS)
+    /* 连续 N 次一致 => 电平稳定 */
+    if (*cnt >= KEY_DEBOUNCE_SCAN)
     {
-        return 0;
+        /* 稳定为"按下"，且上一次稳定状态是"松开" => 产生一次按下事件（边沿） */
+        if ((level == pressedLevel) && (*stable != pressedLevel))
+        {
+            event = 1;
+        }
+        *stable = level;
     }
 
-    /* 上升沿已发生，再确认电平确实为"按下" */
-    if (GPIO_ReadInputDataBit(port, pin) != 1)
-    {
-        return 0;
-    }
-
-    *lastTick = now;
-    return 1;
+    return event;
 }
 
-/* K1 的 EXTI0 中断处理（在 stm32f10x_it.c 的 EXTI0_IRQHandler 中调用） */
-void KEY_K1_EXTI_Handler(void)
+/* ---------------------------------------------------------------------------
+ * 由 SysTick 中断每 10ms 调用一次：扫描 K1/K2，有效按下则置事件标志
+ * ------------------------------------------------------------------------- */
+void KEY_Scan(void)
 {
-    if (KEY_EXTI_Confirm(KEY_K1_EXTI_LINE, KEY_K1_PORT, KEY_K1_PIN, &s_k1LastTick))
+    if (KEY_ScanOne(KEY_K1_PORT, KEY_K1_PIN, KEY_K1_PRESSED_LEVEL,
+                    &s_k1Raw, &s_k1Cnt, &s_k1Stable))
     {
-        g_k1Event = 1;   /* 只置标志，翻转动作交给主循环，中断保持简短 */
+        g_k1Event = 1;
     }
-}
 
-/* K2 的 EXTI15_10 中断处理（在 EXTI15_10_IRQHandler 中调用，仅处理 LINE13） */
-void KEY_K2_EXTI_Handler(void)
-{
-    if (KEY_EXTI_Confirm(KEY_K2_EXTI_LINE, KEY_K2_PORT, KEY_K2_PIN, &s_k2LastTick))
+    if (KEY_ScanOne(KEY_K2_PORT, KEY_K2_PIN, KEY_K2_PRESSED_LEVEL,
+                    &s_k2Raw, &s_k2Cnt, &s_k2Stable))
     {
         g_k2Event = 1;
     }

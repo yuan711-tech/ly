@@ -25,11 +25,12 @@
 
 /* Includes ------------------------------------------------------------------*/
 #include "stm32f10x_it.h"
-#include "bsp_systick.h"      /* SysTick_IncTick() */
-#include "bsp_key.h"          /* K1/K2 外部中断处理 */
+#include "bsp_systick.h"      /* SysTick_IncTick() / SysTick_GetTick() */
+#include "bsp_key.h"          /* K1/K2 扫描：KEY_Scan() */
 #include "bsp_usart.h"        /* 串口回显：USART1_SendByte() */
 
 extern void TimingDelay_Decrement(void);
+extern void SysTick_Task(void);   /* 定义在 main.c：SysTick 节拍里统一调度按键与流水灯 */
 
 /** @addtogroup STM32F10x_StdPeriph_Template
   * @{
@@ -141,7 +142,8 @@ void PendSV_Handler(void)
   */
 void SysTick_Handler(void)
 {
-    SysTick_IncTick();   /* 每 1ms 递增滴答计数，供状态机与 Delay_ms 使用 */
+    SysTick_IncTick();   /* 每 1ms 递增滴答计数 */
+    SysTick_Task();      /* 全部任务在 SysTick 节拍里完成：10ms 扫键 + 500ms 换色 */
 }
 
 
@@ -151,22 +153,6 @@ void SysTick_Handler(void)
 /*  available peripheral interrupt handler's name please refer to the startup */
 /*  file (startup_stm32f10x_xx.s).                                            */
 /******************************************************************************/
-
-/**
-  * @brief  EXTI0 中断：K1(PA0) 按下，翻转 LED 显示使能
-  */
-void EXTI0_IRQHandler(void)
-{
-    KEY_K1_EXTI_Handler();
-}
-
-/**
-  * @brief  EXTI15_10 中断：本工程只用到 K2(PC13)=EXTI13，翻转蜂鸣器
-  */
-void EXTI15_10_IRQHandler(void)
-{
-    KEY_K2_EXTI_Handler();
-}
 
 /**
   * @brief  USART1 接收中断：收到一个字符就原样回显一个字符
