@@ -1,4 +1,13 @@
 #include "bsp_usart.h"
+#include "bsp_systick.h"     /* SysTick_GetTick()：用帧间隔判断"一次发送" */
+
+/* 串口命令缓存：一次发送只取第一个字符（在 IRQHandler 里写，任务里读后清） */
+volatile uint8_t g_uartCmd = 0;
+volatile uint8_t g_uartCmdPending = 0;
+
+/* 帧间隔：距离上一字节超过该时间，认为是新的一次发送（毫秒） */
+#define CMD_FRAME_GAP_MS   20u
+static uint32_t s_lastRxTick = 0;
 
 /*
  * USART1 = PA9(TX) / PA10(RX)，野火指南者板载 CH340 USB 转串口。
@@ -60,5 +69,43 @@ void USART1_SendString(const char *s)
     while (*s)
     {
         USART1_SendByte((uint8_t)*s++);
+    }
+}
+
+/*
+ * 串口接收帧处理（在 USART1_IRQHandler 中调用）：
+ *   调试助手"手动发送"一次可能带出多个字节（如输入 123 发三个字节），
+ *   这些字节到达间隔极短（115200 下约 0.09ms/字节）。
+ *   这里用 SysTick 时间戳判断：距离上一字节 >= 20ms 才认为是"新的一次发送"，
+ *   只处理这一帧的第一个字符（回显 + 存为命令），同帧后续字节全部丢弃。
+ *   效果：不管输入多少字节，点一次发送，屏幕上只上去一个字符。
+ */
+void USART1_RX_FrameHandler(void)
+{
+    uint8_t ch;
+    uint32_t now;
+
+    if (USART_GetITStatus(USART1, USART_IT_RXNE) == RESET)
+    {
+        return;
+    }
+
+    ch  = (uint8_t)USART_ReceiveData(USART1);   /* 读数据寄存器清 RXNE */
+    now = SysTick_GetTick();
+
+    /* 帧首字节：距离上一次接收超过 20ms —— 这才是用户这次点的发送 */
+    if ((uint32_t)(now - s_lastRxTick) >= CMD_FRAME_GAP_MS)
+    {
+        s_lastRxTick = now;
+        if (g_uartCmdPending == 0)   /* 仅当上一条命令已被取走，才接收新命令 */
+        {
+            g_uartCmd       = ch;      /* 只存第一个字符作为命令 */
+            g_uartCmdPending = 1;
+            USART1_SendByte(ch);       /* 只回显这一个字符 */
+        }
+    }
+    else
+    {
+        s_lastRxTick = now;   /* 同帧后续字节：只更新时间，丢弃不回显 */
     }
 }

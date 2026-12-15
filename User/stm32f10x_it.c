@@ -155,18 +155,11 @@ void SysTick_Handler(void)
 /******************************************************************************/
 
 /**
-  * @brief  USART1 接收中断：收到一个字符就原样回显一个字符
-  * @note   调试助手下方输入字符 -> 手动发送 -> MCU 收到后从这里发回 -> 上方窗口显示
+  * @brief  USART1 接收中断：一次发送只取首字符（帧间隔判断），同帧后续字节丢弃
   */
 void USART1_IRQHandler(void)
 {
-    uint8_t ch;
-
-    if (USART_GetITStatus(USART1, USART_IT_RXNE) != RESET)
-    {
-        ch = (uint8_t)USART_ReceiveData(USART1);  /* 读数据寄存器同时清 RXNE 标志 */
-        USART1_SendByte(ch);                       /* 原样回显 */
-    }
+    USART1_RX_FrameHandler();   /* 只回显/缓存这一次发送的第一个字符 */
 }
 
 /**
