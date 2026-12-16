@@ -1,9 +1,11 @@
 #include "stm32f10x.h"
+#include <stdio.h>
 #include "bsp_systick.h"
 #include "bsp_rgb_led.h"
 #include "bsp_beep.h"
 #include "bsp_key.h"
 #include "bsp_usart.h"
+#include "bsp_dht11.h"
 
 /**
   * @brief  七彩流水灯 + 按键控制 + 串口单字符命令（野火指南者 / STM32F103 / 标准库）
@@ -47,6 +49,7 @@ static const RGB_Color COLOR_TABLE[7] =
 #define COLOR_COUNT      (sizeof(COLOR_TABLE) / sizeof(COLOR_TABLE[0]))
 #define COLOR_HOLD_MS    500u    /* 自动换色模式下每种颜色点亮时长 */
 #define KEY_SCAN_MS      10u     /* 按键扫描周期 */
+#define DHT11_REPORT_MS  2000u   /* 温湿度上报周期：每 2 秒发一次到串口 */
 
 /* 运行状态 */
 static uint8_t  g_colorIndex   = 0;     /* 当前颜色索引 */
@@ -55,6 +58,7 @@ static RGB_Color g_curColor    = {0, 0, 0};
 static uint8_t  g_autoColor    = 1;     /* 1=自动流水灯；收到串口命令后置 0 进入手动保持 */
 static uint32_t g_lastColorTick = 0;
 static uint32_t g_lastScanTick  = 0;
+static uint32_t g_lastDhtTick   = 0;    /* 上次读取温湿度的滴答时刻 */
 
 /**
   * @brief  按状态即时刷新 LED：led_on=0 全灭；=1 显示当前颜色
@@ -190,6 +194,29 @@ static void UART_ProcessCommand(void)
 }
 
 /**
+  * @brief  读取 DHT11 并通过串口上报温湿度
+  *         格式与示例一致：Temp:29C Humi:16%
+  */
+static void DHT11_Report(void)
+{
+    DHT11_Data dht;
+    char buf[48];
+
+    if (DHT11_Read(&dht) == 0)
+    {
+        /* DHT11 小数位通常为 0，按示例只显示整数 */
+        sprintf(buf, "Temp:%dC Humi:%d%%\r\n",
+                (int)dht.temperature_int, (int)dht.humidity_int);
+    }
+    else
+    {
+        sprintf(buf, "Temp:-- Humi:-- (DHT11 read error)\r\n");
+    }
+
+    USART1_SendString(buf);
+}
+
+/**
   * @brief  SysTick 任务：在 1ms 中断节拍里统一调度所有任务
   * @note   由 stm32f10x_it.c 的 SysTick_Handler() 调用
   */
@@ -214,6 +241,13 @@ void SysTick_Task(void)
         g_lastColorTick = now;
         Color_NextStep();
     }
+
+    /* 每 2 秒读取一次温湿度并上报串口（DHT11 采样周期需 >=1s） */
+    if ((uint32_t)(now - g_lastDhtTick) >= DHT11_REPORT_MS)
+    {
+        g_lastDhtTick = now;
+        DHT11_Report();
+    }
 }
 
 int main(void)
@@ -222,12 +256,12 @@ int main(void)
     RGBLED_Init();       /* PB0/PB1/PB5 推挽输出，默认全灭 */
     BEEP_Init();         /* PA8 推挽输出，默认关闭 */
     KEY_Init();          /* PA0/PC13 浮空输入（无 EXTI） */
+    DHT11_Init();        /* PE6 单总线温湿度传感器 */
     USART1_Init(115200); /* 串口 115200-8-N-1，接收中断 */
 
     /* 上电提示 */
-    USART1_SendString("\r\n=== USART command control (one char per send) ===\r\n");
-    USART1_SendString("1=RED 2=GREEN 3=CYAN 4=YELLOW 5=LED OFF\r\n");
-    USART1_SendString("6=BEEP ON 7=BEEP OFF 8=ALL OFF\r\n");
+    USART1_SendString("\r\n=== DHT11 Temp/Humi monitor (PE6) ===\r\n");
+    USART1_SendString("Temp:Humi report every 2s. CMD: 1=RED 2=GREEN 3=CYAN 4=YELLOW 5=LED OFF 6=BEEP ON 7=BEEP OFF 8=ALL OFF\r\n");
 
     g_curColor = COLOR_TABLE[0]; /* 上电先显示红色 */
     LED_Refresh();

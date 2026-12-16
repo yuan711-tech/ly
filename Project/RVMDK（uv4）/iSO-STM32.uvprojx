@@ -513,6 +513,11 @@
               <FilePath>..\..\User\bsp_usart.c</FilePath>
             </File>
             <File>
+              <FileName>bsp_dht11.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\User\bsp_dht11.c</FilePath>
+            </File>
+            <File>
               <FileName>beep_sm.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\User\beep_sm.c</FilePath>
